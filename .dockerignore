@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.volume
+docs/
+*.md
+!README.md
+__pycache__/
+*.pyc
+.DS_Store
+*.safetensors

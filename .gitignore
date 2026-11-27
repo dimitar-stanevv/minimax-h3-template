@@ -1,0 +1,8 @@
+.env
+*.safetensors
+*.ckpt
+*.pt
+__pycache__/
+*.pyc
+.DS_Store
+.volume/
