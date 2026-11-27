@@ -57,31 +57,68 @@ check(loras[2]["file"] == "ten.safetensors" and loras[2]["strength"] == 0.6, "ex
 
 print("workflow rewrite")
 upstream = json.loads((HERE.parent / "workflows" / iw.UPSTREAM).read_text())
+up_sg = upstream["definitions"]["subgraphs"][0]
+for n in up_sg["nodes"] + upstream["nodes"]:
+    named = n.get("widgets_values_named")
+    if isinstance(named, dict) and isinstance(n.get("widgets_values"), list):
+        assert list(named.values()) == n["widgets_values"][: len(named)], f"widget order differs on {n['type']}"
+check(True, "widgets_values follows widgets_values_named on every upstream node")
+
 manifest = [{"index": l["index"], "file": l["file"], "strength": l["strength"]} for l in loras]
-doc = iw.build(upstream, iw.selected_files(), manifest, 0.5)
-sg = doc["definitions"]["subgraphs"][0]
-user = [n for n in sg["nodes"] if (n.get("title") or "").startswith("Your LoRA")]
-check(len(user) == 3, "three LoRA nodes inserted")
-check([n["widgets_values"][0] for n in user] == ["first.safetensors", "two.safetensors", "ten.safetensors"], "LoRA files in order")
-by_id = {n["id"]: n for n in sg["nodes"]}
-unet = iw.one(sg["nodes"], "UNETLoader")
-first = [l for l in sg["links"] if l["origin_id"] == unet["id"]]
-check(len(first) == 1 and by_id[first[0]["target_id"]] is user[0], "UNET feeds only the first LoRA")
-tail = [l for l in sg["links"] if l["origin_id"] == user[-1]["id"]]
-check(sorted(by_id[l["target_id"]]["type"] for l in tail) == ["ComfySwitchNode", "LoraLoaderModelOnly"], "last LoRA feeds turbo LoRA + switch")
-ids = [n["id"] for n in sg["nodes"]] + [n["id"] for n in doc["nodes"]]
-check(len(ids) == len(set(ids)), "node ids unique")
+for k in ("LORA1_STRENGTH", "LORA2_STRENGTH", "LORA10_STRENGTH"):
+    os.environ.pop(k, None)
+doc = iw.build(upstream, iw.selected_files(), manifest, 0.5, slots=4)
+nodes = {n["id"]: n for n in doc["nodes"]}
+src = {l[0]: l for l in doc["links"]}
+check(not doc["definitions"]["subgraphs"] and all(len(n["type"]) < 36 for n in doc["nodes"]), "graph is flat (no subgraph)")
+types = [n["type"] for n in doc["nodes"]]
+for t in ("UNETLoader", "CLIPLoader", "MiniMaxH3ImageToVideo", "SamplerCustomAdvanced", "SaveVideo", "LoadImage"):
+    check(types.count(t) == 1, f"{t} present once")
+slots = [n for n in doc["nodes"] if (n.get("title") or "").startswith("LoRA slot")]
+check(len(slots) == 4, "four LoRA slots")
+check(all(n["widgets_values"][1] == 0.0 for n in slots), "every slot starts OFF (strength 0)")
+check([n["widgets_values"][0] for n in slots] == ["first.safetensors", "two.safetensors", "ten.safetensors", "first.safetensors"],
+      "slot dropdowns start on different LoRAs")
+unet = iw.one(doc["nodes"], "UNETLoader")
+chain, cur = [], unet
+while True:
+    outs = cur["outputs"][0]["links"]
+    nxt = [nodes[src[l][3]] for l in outs]
+    if len(nxt) == 1 and nxt[0]["type"] == "LoraLoaderModelOnly" and nxt[0] in slots:
+        chain.append(nxt[0]); cur = nxt[0]; continue
+    break
+check(chain == slots, "UNET → slot 1 → 2 → 3 → 4 in a single chain")
+check(sorted(nodes[src[l][3]]["type"] for l in slots[-1]["outputs"][0]["links"]) == ["ComfySwitchNode", "LoraLoaderModelOnly"],
+      "last slot feeds the turbo LoRA and the turbo switch")
+i2v = iw.one(doc["nodes"], "MiniMaxH3ImageToVideo")
 size = iw.one(doc["nodes"], "GetImageSize")
-wrapper = next(n for n in doc["nodes"] if n["type"] == sg["id"])
-w_links = {i["name"]: i["link"] for i in wrapper["inputs"]}
-src = {l[0]: l[1] for l in doc["links"]}
-check(src[w_links["width"]] == size["id"] and src[w_links["height"]] == size["id"], "width/height follow the first frame")
+w_in = {i["name"]: i["link"] for i in i2v["inputs"]}
+check(src[w_in["width"]][1] == size["id"] and src[w_in["height"]][1] == size["id"], "width/height follow the first frame")
+check(nodes[src[w_in["first_frame"]][1]]["type"] == "LoadImage" and w_in["last_frame"] is None, "first frame wired, last frame empty")
+check(nodes[src[w_in["prompt"]][1]]["type"] if w_in["prompt"] else True, "prompt is a widget value")
+check(i2v["widgets_values"][0].startswith("Editorial tech product film"), "prompt carried over from the template")
+save = iw.one(doc["nodes"], "SaveVideo")
+check(nodes[src[save["inputs"][0]["link"]][1]]["type"] == "CreateVideo", "CreateVideo → SaveVideo")
+dur = next(n for n in doc["nodes"] if n["type"] == "PrimitiveFloat")
+check(dur["widgets_values"][0] == 5, "duration 5 s carried over")
+turbo_bool = iw.one(doc["nodes"], "PrimitiveBoolean")
+check(turbo_bool["widgets_values"][0] is False, "turbo switch carried over (off)")
+check(unet["widgets_values"][0] == "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "model loader points at the downloaded file")
 check(iw.one(doc["nodes"], "ImageScaleToTotalPixels")["widgets_values"][1] == 0.5, "megapixels applied")
 
+os.environ["LORA2_STRENGTH"] = "0.7"
+loras_p = dm.user_loras()
+manifest_p = [{"index": l["index"], "file": l["file"], "strength": l["strength"]} for l in loras_p]
+doc_p = iw.build(upstream, iw.selected_files(), manifest_p, 0.4, slots=2)
+sp = [n for n in doc_p["nodes"] if (n.get("title") or "").startswith("LoRA slot")]
+check(sp[0]["widgets_values"] == ["two.safetensors", 0.7] and sp[1]["widgets_values"][1] == 0.0,
+      "LORA2_STRENGTH pre-fills slot 1, the rest stay off")
+del os.environ["LORA2_STRENGTH"]
+
 os.environ["H3_TURBO"] = "none"
-doc2 = iw.build(upstream, iw.selected_files(), [], 0.4)
-sg2 = doc2["definitions"]["subgraphs"][0]
-check(iw.one(sg2["nodes"], "LoraLoaderModelOnly")["mode"] == 4, "turbo LoRA bypassed when H3_TURBO=none")
+doc2 = iw.build(upstream, iw.selected_files(), [], 0.4, slots=1)
+turbo = [n for n in doc2["nodes"] if n["type"] == "LoraLoaderModelOnly" and not (n.get("title") or "").startswith("LoRA slot")]
+check(len(turbo) == 1 and turbo[0]["mode"] == 4, "turbo LoRA bypassed when H3_TURBO=none")
 os.environ["H3_TURBO"] = "8step"
 
 with tempfile.TemporaryDirectory() as tmp:

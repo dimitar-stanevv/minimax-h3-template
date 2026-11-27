@@ -13,10 +13,16 @@ Changes made to the official graph (nothing else is touched):
      graph, unwired, if you want it back.
   2. The loader widgets point at the files H3_DIT / H3_TEXT_ENCODER / H3_VAE /
      H3_TURBO actually downloaded.
-  3. One LoraLoaderModelOnly per LORA<n>, chained between the model loader and
-     everything that uses the model — so your LoRAs apply with turbo mode on
-     and off. Strength comes from LORA<n>_STRENGTH; change it inside the
-     "Image to Video (MiniMax H3)" subgraph.
+  3. FLAT graph: the official template hides everything inside one subgraph
+     node. Here that subgraph is unpacked onto the canvas, so every node —
+     loaders, turbo switch, sampler — is visible and editable.
+  4. H3_LORA_SLOTS (default 4) LoRA slots: LoraLoaderModelOnly nodes chained
+     between the model loader and everything that uses the model, so they apply
+     with turbo on and off. Every slot starts at strength 0 = OFF (ComfyUI skips
+     a LoRA at strength 0 without even reading the file). Per generation: pick
+     a LoRA in the slot's dropdown and raise its strength. Need more? Copy a
+     slot. LORA<n>_STRENGTH, when set, pre-fills slot n with that LoRA at that
+     strength.
 
 The generated file is rewritten on every boot (it has to follow your LORA<n>
 variables). Save your own edits under another name. The untouched official
@@ -39,6 +45,8 @@ REFERENCE = "MiniMax H3 - official I2V template.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import download_models as dm  # noqa: E402
+
+SLOT_COLOR, SLOT_BG = "#232", "#353"
 
 
 def log(msg: str) -> None:
@@ -67,10 +75,14 @@ def one(nodes: list[dict], ntype: str) -> dict:
     return found[0]
 
 
-def set_widget(node: dict, index: int, name: str, value) -> None:
-    node["widgets_values"][index] = value
-    if isinstance(node.get("widgets_values_named"), dict):
-        node["widgets_values_named"][name] = value
+def set_widget(node: dict, name: str, value) -> None:
+    """Set a widget by name. widgets_values follows widgets_values_named's order
+    (true for every node in the official template; checked in selftest)."""
+    named = node.get("widgets_values_named")
+    if not isinstance(named, dict) or name not in named:
+        die(f"node {node['id']} ({node['type']}) has no widget {name!r}")
+    node["widgets_values"][list(named).index(name)] = value
+    named[name] = value
 
 
 def top_link(doc: dict, link_id: int) -> list:
@@ -81,6 +93,10 @@ def top_link(doc: dict, link_id: int) -> list:
     return []
 
 
+def wrapper_of(doc: dict, sg: dict) -> dict:
+    return next(n for n in doc["nodes"] if n["type"] == sg["id"])
+
+
 # -------------------------------------------------------------- transforms ---
 def follow_first_frame(doc: dict, megapixels: float) -> None:
     nodes = doc["nodes"]
@@ -88,7 +104,6 @@ def follow_first_frame(doc: dict, megapixels: float) -> None:
     scale = one(nodes, "ImageScaleToTotalPixels")
     size = one(nodes, "GetImageSize")
     selector = one(nodes, "ResolutionSelector")
-    wrapper = next(n for n in nodes if n["type"] == SUBGRAPH_ID)
 
     # LoadImage.IMAGE -> ImageScaleToTotalPixels.image
     doc["last_link_id"] += 1
@@ -106,22 +121,14 @@ def follow_first_frame(doc: dict, megapixels: float) -> None:
             size["outputs"][slot]["links"] = (size["outputs"][slot]["links"] or []) + [link_id]
         selector["outputs"][slot]["links"] = []
     selector["title"] = "Resolution Selector (unused — size follows the first frame)"
-    assert wrapper  # wiring above targets it; asserted for a clear failure if renamed
 
 
 def retarget_models(doc: dict, sg: dict, files: dict) -> None:
-    wrapper = next(n for n in doc["nodes"] if n["type"] == SUBGRAPH_ID)
+    wrapper = wrapper_of(doc, sg)
     named = wrapper.get("widgets_values_named") or {}
-    order = list(named.keys())
     for key, value in files.items():
         if key in named and value:
-            set_widget(wrapper, order.index(key), key, value)
-    # Keep the inner nodes' own values in step, for anyone reading the subgraph.
-    inner = {"unet_name": "UNETLoader", "clip_name": "CLIPLoader"}
-    for key, ntype in inner.items():
-        if files.get(key):
-            for n in by_type(sg["nodes"], ntype):
-                n["widgets_values"][0] = files[key]
+            set_widget(wrapper, key, value)
     if not files.get("lora_name"):
         # H3_TURBO=none: the turbo LoRA file is absent, and ComfyUI validates every
         # input of the model switch, even the branch turbo_mode=off never runs.
@@ -129,41 +136,129 @@ def retarget_models(doc: dict, sg: dict, files: dict) -> None:
         one(sg["nodes"], "LoraLoaderModelOnly")["mode"] = 4
 
 
-def chain_loras(doc: dict, sg: dict, loras: list[dict]) -> None:
-    if not loras:
-        return
-    nodes, links = sg["nodes"], sg["links"]
+def flatten(doc: dict, sg: dict) -> None:
+    """Unpack the single subgraph onto the canvas, like ComfyUI's own "Unpack".
+
+    Subgraph inputs (origin -10) become either real links from whatever fed the
+    wrapper node, or plain widget values copied from the wrapper. The subgraph
+    output (target -20) is reconnected to whatever the wrapper fed.
+    """
+    wrapper = wrapper_of(doc, sg)
+    w_inputs = {i["name"]: i for i in wrapper["inputs"]}
+    w_named = wrapper.get("widgets_values_named") or {}
+    inner = {n["id"]: n for n in sg["nodes"]}
+
+    top_ids = {n["id"] for n in doc["nodes"]}
+    if top_ids & set(inner):
+        die("node ids of the subgraph collide with top-level ones — update the flattener")
+    top_link_ids = {l[0] for l in doc["links"]}
+    if top_link_ids & {l["id"] for l in sg["links"]}:
+        die("link ids of the subgraph collide with top-level ones — update the flattener")
+
+    next_link = max(top_link_ids | {l["id"] for l in sg["links"]} | {doc.get("last_link_id", 0)})
+    new_links: list[list] = []
+    dropped_top: set[int] = set()
+
+    for l in sg["links"]:
+        if l["origin_id"] == -10:  # from a subgraph input
+            name = sg["inputs"][l["origin_slot"]]["name"]
+            target = inner[l["target_id"]]
+            tin = target["inputs"][l["target_slot"]]
+            feeder = w_inputs.get(name, {}).get("link")
+            if feeder is not None:
+                src = top_link(doc, feeder)
+                dropped_top.add(feeder)
+                next_link += 1
+                new_links.append([next_link, src[1], src[2], target["id"], l["target_slot"], l["type"]])
+                out = next(n for n in doc["nodes"] if n["id"] == src[1])["outputs"][src[2]]
+                out["links"] = (out["links"] or []) + [next_link]
+                tin["link"] = next_link
+            else:
+                tin["link"] = None
+                if tin.get("widget") and name in w_named:
+                    set_widget(target, tin["widget"]["name"], w_named[name])
+        elif l["target_id"] == -20:  # to the subgraph output
+            for out_link in list(wrapper["outputs"][l["target_slot"]]["links"] or []):
+                dst = top_link(doc, out_link)
+                dropped_top.add(out_link)
+                next_link += 1
+                new_links.append([next_link, l["origin_id"], l["origin_slot"], dst[3], dst[4], l["type"]])
+                consumer = next(n for n in doc["nodes"] if n["id"] == dst[3])
+                consumer["inputs"][dst[4]]["link"] = next_link
+                out = inner[l["origin_id"]]["outputs"][l["origin_slot"]]
+                out["links"] = [x for x in (out["links"] or []) if x != l["id"]] + [next_link]
+        else:
+            new_links.append([l["id"], l["origin_id"], l["origin_slot"], l["target_id"], l["target_slot"], l["type"]])
+
+    # Drop the wrapper and its links; scrub the dropped ids from top-level outputs.
+    doc["nodes"] = [n for n in doc["nodes"] if n is not wrapper]
+    doc["links"] = [l for l in doc["links"] if l[0] not in dropped_top] + new_links
+    for n in doc["nodes"]:
+        for out in n.get("outputs", []):
+            if out.get("links"):
+                out["links"] = [x for x in out["links"] if x not in dropped_top]
+
+    # Place the unpacked nodes below the existing ones.
+    bottom = max(n["pos"][1] + n["size"][1] for n in doc["nodes"])
+    top_left = min(n["pos"][0] for n in doc["nodes"])
+    sg_left = min(min(n["pos"][0] for n in sg["nodes"]), *(g["bounding"][0] for g in sg["groups"]))
+    sg_top = min(min(n["pos"][1] for n in sg["nodes"]), *(g["bounding"][1] for g in sg["groups"]))
+    dx, dy = top_left - sg_left, bottom + 200 - sg_top
+    for n in sg["nodes"]:
+        n["pos"] = [n["pos"][0] + dx, n["pos"][1] + dy]
+        doc["nodes"].append(n)
+    for g in sg["groups"]:
+        b = g["bounding"]
+        # Group ids in the official file are already unique across both levels.
+        doc["groups"].append(dict(g, bounding=[b[0] + dx, b[1] + dy, b[2], b[3]]))
+    gids = [g.get("id") for g in doc["groups"]]
+    if len(gids) != len(set(gids)):
+        die("group ids collide after unpacking — update the flattener")
+
+    doc["definitions"]["subgraphs"] = []
+    doc["last_node_id"] = max(n["id"] for n in doc["nodes"])
+    doc["last_link_id"] = max(l[0] for l in doc["links"])
+
+
+def add_lora_slots(doc: dict, loras: list[dict], slots: int, fallback_file: str) -> list[dict]:
+    """Chain `slots` LoraLoaderModelOnly nodes after the model loader, all OFF
+    (strength 0) unless LORA<n>_STRENGTH pre-fills one. Returns the slot nodes."""
+    if slots <= 0:
+        return []
+    nodes, links = doc["nodes"], doc["links"]
     unet = one(nodes, "UNETLoader")
     consumers = list(unet["outputs"][0]["links"])  # turbo LoRA + model switch
 
-    state = sg.setdefault("state", {})
-    next_node = max(state.get("lastNodeId", 0), doc.get("last_node_id", 0), *(n["id"] for n in nodes))
-    next_link = max(state.get("lastLinkId", 0), doc.get("last_link_id", 0), *(l["id"] for l in links))
+    # Slot i defaults to your i-th LoRA, so each dropdown starts on a different
+    # file; strength 0 unless LORA<n>_STRENGTH was given explicitly.
+    files = [l["file"] for l in loras] or [fallback_file]
+    preset = {l["index"]: l for l in loras if f"LORA{l['index']}_STRENGTH" in os.environ}
+    chosen = []
+    for i in range(slots):
+        chosen.append({"file": files[i % len(files)], "strength": 0.0})
+    for i, l in enumerate(sorted(preset.values(), key=lambda x: x["index"])):
+        if i < slots:
+            chosen[i] = {"file": l["file"], "strength": l["strength"]}
 
-    x, y = unet["pos"][0], unet["pos"][1] - 160 * len(loras) - 40
-    prev_node, prev_links = unet, []
-    for i, lora in enumerate(loras):
-        next_node += 1
-        next_link += 1
-        links.append({
-            "id": next_link, "origin_id": prev_node["id"], "origin_slot": 0,
-            "target_id": next_node, "target_slot": 0, "type": "MODEL",
-        })
-        if prev_node is unet:
-            prev_links = [next_link]
-        else:
-            prev_node["outputs"][0]["links"] = [next_link]
+    x, y = unet["pos"][0], unet["pos"][1] + unet["size"][1] + 60
+    prev, made = unet, []
+    for i, c in enumerate(chosen, start=1):
+        doc["last_node_id"] += 1
+        doc["last_link_id"] += 1
+        nid, lid = doc["last_node_id"], doc["last_link_id"]
+        links.append([lid, prev["id"], 0, nid, 0, "MODEL"])
+        prev["outputs"][0]["links"] = (prev["outputs"][0]["links"] if prev is not unet else []) + [lid]
         node = {
-            "id": next_node,
+            "id": nid,
             "type": "LoraLoaderModelOnly",
-            "pos": [x, y + 160 * i],
+            "pos": [x, y + 180 * (i - 1)],
             "size": [640, 130],
             "flags": {},
             "order": 0,
             "mode": 0,
-            "title": f"Your LoRA {lora['index']} (LORA{lora['index']})",
+            "title": f"LoRA slot {i} — pick a LoRA, strength 0 = off",
             "inputs": [
-                {"localized_name": "model", "name": "model", "type": "MODEL", "link": next_link},
+                {"localized_name": "model", "name": "model", "type": "MODEL", "link": lid},
                 {"localized_name": "lora_name", "name": "lora_name", "type": "COMBO",
                  "widget": {"name": "lora_name"}, "link": None},
                 {"localized_name": "strength_model", "name": "strength_model", "type": "FLOAT",
@@ -171,90 +266,94 @@ def chain_loras(doc: dict, sg: dict, loras: list[dict]) -> None:
             ],
             "outputs": [{"localized_name": "MODEL", "name": "MODEL", "type": "MODEL", "links": []}],
             "properties": {"cnr_id": "comfy-core", "Node name for S&R": "LoraLoaderModelOnly"},
-            "widgets_values": [lora["file"], lora["strength"]],
-            "color": "#232", "bgcolor": "#353",
+            "widgets_values": [c["file"], c["strength"]],
+            "widgets_values_named": {"lora_name": c["file"], "strength_model": c["strength"]},
+            "color": SLOT_COLOR, "bgcolor": SLOT_BG,
         }
         nodes.append(node)
-        prev_node = node
+        made.append(node)
+        prev = node
 
-    unet["outputs"][0]["links"] = prev_links
-    # The old consumers now hang off the last LoRA.
+    # The old consumers now hang off the last slot.
     for link in links:
-        if link["id"] in consumers:
-            link["origin_id"], link["origin_slot"] = prev_node["id"], 0
-    prev_node["outputs"][0]["links"] = consumers
+        if link[0] in consumers:
+            link[1], link[2] = prev["id"], 0
+    prev["outputs"][0]["links"] = consumers
 
-    state["lastNodeId"], state["lastLinkId"] = next_node, next_link
-    doc["last_node_id"] = max(doc.get("last_node_id", 0), next_node)
-    doc["last_link_id"] = max(doc.get("last_link_id", 0), next_link)
+    # Make room: push everything below the loader down by the slots' height.
+    shift = 180 * slots + 60
+    for n in nodes:
+        if n not in made and n["pos"][1] > unet["pos"][1] and abs(n["pos"][0] - x) < 700:
+            n["pos"] = [n["pos"][0], n["pos"][1] + shift]
+    for g in doc["groups"]:
+        b = g["bounding"]
+        if b[0] <= x <= b[0] + b[2] and b[1] <= unet["pos"][1] <= b[1] + b[3]:
+            g["bounding"] = [b[0], b[1], b[2], b[3] + shift]
+    return made
 
 
-def add_note(doc: dict, loras: list[dict], files: dict, megapixels: float) -> None:
+def add_note(doc: dict, loras: list[dict], files: dict, megapixels: float, slots: int) -> None:
     lines = [
         "## This pod's setup",
         "",
         f"- Video size follows the **first frame**, scaled to ~{megapixels} MP "
         "(`ImageScaleToTotalPixels`; env `H3_MEGAPIXELS`).",
-        f"- Model files: `{files['unet_name']}`, `{files['clip_name']}`, `{files['vae_name']}`.",
-        "- Turbo: " + (f"`{files['lora_name']}` downloaded — switch **turbo_mode** on for "
-                       "8-step generations." if files.get("lora_name") else "not downloaded (`H3_TURBO=none`)."),
+        "- **Turbo**: set the *Boolean (Enable Lightning LoRA)* node to true for 8 steps "
+        "instead of 20." if files.get("lora_name") else "- Turbo LoRA not downloaded (`H3_TURBO=none`).",
+        "- **Duration**: the *Float (duration)* node, in seconds (24 fps).",
         "",
+        f"**LoRAs**: the {slots} green *LoRA slot* nodes under the model loader. "
+        "All start at **strength 0 = off**. Per run: pick a LoRA in the dropdown and raise "
+        "its strength. Need more? Copy a slot and wire it into the chain.",
     ]
     if loras:
-        lines.append("**Your LoRAs** (inside the *Image to Video (MiniMax H3)* subgraph, green nodes):")
-        lines.append("")
-        for l in loras:
-            lines.append(f"- LORA{l['index']}: `{l['file']}` at strength {l['strength']}")
-    else:
-        lines.append("No `LORA1`, `LORA2`, … variables set, so no extra LoRAs are wired in.")
+        lines += ["", "On this pod: " + ", ".join(f"`{l['file']}`" for l in loras)]
     lines += ["", "This file is rebuilt on every boot. Save your edits under a different name."]
+    unet = one(doc["nodes"], "UNETLoader")
     doc["last_node_id"] += 1
     doc["nodes"].append({
-        "id": doc["last_node_id"], "type": "MarkdownNote", "pos": [-1300, 4300],
-        "size": [520, 300], "flags": {}, "order": 0, "mode": 0, "inputs": [], "outputs": [],
+        "id": doc["last_node_id"], "type": "MarkdownNote",
+        "pos": [unet["pos"][0] - 600, unet["pos"][1]],
+        "size": [560, 420], "flags": {}, "order": 0, "mode": 0, "inputs": [], "outputs": [],
         "title": "Note: this pod", "properties": {}, "widgets_values": ["\n".join(lines)],
-        "color": "#232", "bgcolor": "#353",
+        "color": SLOT_COLOR, "bgcolor": SLOT_BG,
     })
 
 
 # ------------------------------------------------------------------ checks ---
-def check_links(doc: dict, sg: dict) -> None:
+def check_links(doc: dict) -> None:
     """Every link must be listed on both ends — a mismatch loads as a broken graph."""
-    node_by_id = {n["id"]: n for n in sg["nodes"]}
-    for l in sg["links"]:
-        o, t = node_by_id.get(l["origin_id"]), node_by_id.get(l["target_id"])
-        if o is not None:
-            assert l["id"] in (o["outputs"][l["origin_slot"]]["links"] or []), f"subgraph link {l['id']} origin"
-        if t is not None:
-            assert t["inputs"][l["target_slot"]]["link"] == l["id"], f"subgraph link {l['id']} target"
-    top = {n["id"]: n for n in doc["nodes"]}
+    nodes = {n["id"]: n for n in doc["nodes"]}
+    ids = [l[0] for l in doc["links"]]
+    assert len(ids) == len(set(ids)), "duplicate link ids"
     for lid, oid, oslot, tid, tslot, _ in doc["links"]:
-        assert lid in (top[oid]["outputs"][oslot]["links"] or []), f"top link {lid} origin"
-        assert top[tid]["inputs"][tslot]["link"] == lid, f"top link {lid} target"
-    for n in sg["nodes"]:
-        for slot, out in enumerate(n.get("outputs", [])):
+        assert oid in nodes and tid in nodes, f"link {lid} points at a missing node"
+        assert lid in (nodes[oid]["outputs"][oslot]["links"] or []), f"link {lid} origin"
+        assert nodes[tid]["inputs"][tslot]["link"] == lid, f"link {lid} target"
+    known = set(ids)
+    for n in doc["nodes"]:
+        for out in n.get("outputs", []):
             for lid in out.get("links") or []:
-                assert any(l["id"] == lid and l["origin_id"] == n["id"] and l["origin_slot"] == slot
-                           for l in sg["links"]), f"node {n['id']} output {slot} lists unknown link {lid}"
+                assert lid in known, f"node {n['id']} lists unknown link {lid}"
+        for inp in n.get("inputs", []):
+            assert inp.get("link") is None or inp["link"] in known, f"node {n['id']} input {inp['name']} → unknown link"
+    assert not doc["definitions"]["subgraphs"], "subgraph left behind"
+    assert all(not isinstance(n["type"], str) or len(n["type"]) < 36 for n in doc["nodes"]), "subgraph node left behind"
 
 
 # -------------------------------------------------------------------- main ---
-SUBGRAPH_ID = ""
-
-
-def build(upstream: dict, files: dict, loras: list[dict], megapixels: float) -> dict:
-    global SUBGRAPH_ID
+def build(upstream: dict, files: dict, loras: list[dict], megapixels: float, slots: int = 4) -> dict:
     doc = copy.deepcopy(upstream)
     subgraphs = doc.get("definitions", {}).get("subgraphs", [])
     if len(subgraphs) != 1:
         die("the official template no longer has exactly one subgraph — update workflows/" + UPSTREAM)
     sg = subgraphs[0]
-    SUBGRAPH_ID = sg["id"]
     follow_first_frame(doc, megapixels)
     retarget_models(doc, sg, files)
-    chain_loras(doc, sg, loras)
-    add_note(doc, loras, files, megapixels)
-    check_links(doc, sg)
+    flatten(doc, sg)
+    add_lora_slots(doc, loras, slots, files.get("lora_name") or files["unet_name"])
+    add_note(doc, loras, files, megapixels, slots)
+    check_links(doc)
     return doc
 
 
@@ -284,15 +383,16 @@ def main(argv: list[str]) -> int:
     loras = json.loads(manifest.read_text()) if manifest.exists() else []
     try:
         megapixels = float(os.environ.get("H3_MEGAPIXELS", "0.4"))
+        slots = int(os.environ.get("H3_LORA_SLOTS", "4"))
     except ValueError:
-        die("H3_MEGAPIXELS must be a number, e.g. 0.4")
+        die("H3_MEGAPIXELS must be a number (e.g. 0.4) and H3_LORA_SLOTS a whole number")
 
     upstream = json.loads((src_dir / UPSTREAM).read_text())
-    doc = build(upstream, selected_files(), loras, megapixels)
+    doc = build(upstream, selected_files(), loras, megapixels, slots)
     (dst / GENERATED).write_text(json.dumps(doc, indent=2, ensure_ascii=False))
-    log(f"workflow ready: {GENERATED}")
-    for l in loras:
-        dim(f"LORA{l['index']} → {l['file']} @ {l['strength']}")
+    log(f"workflow ready: {GENERATED} ({slots} LoRA slots, all off unless LORA<n>_STRENGTH is set)")
+    if loras:
+        dim("LoRAs in the dropdowns: " + ", ".join(l["file"] for l in loras))
 
     ref = dst / REFERENCE
     if force or not ref.exists():

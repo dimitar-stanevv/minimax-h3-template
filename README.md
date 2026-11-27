@@ -19,7 +19,8 @@ Start a pod and open ComfyUI. In the workflow sidebar, the **"MiniMax H3 - first
 4. **Builds the workflow** from ComfyUI's official [MiniMax H3 I2V template](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/video_minimax_h3_i2v.json), with three changes:
    - **The video size follows your first frame.** The official template renders a fixed 1:1 640×640, which squashes any photo that isn't square. Here the photo's aspect ratio is kept at `H3_MEGAPIXELS` (0.4 by default).
    - **The loaders point at the files you downloaded.**
-   - **Your LoRAs are chained** between the model loader and everything that uses the model, so they apply with turbo on and off. They are the green nodes inside the *Image to Video (MiniMax H3)* subgraph.
+   - **Everything is on the canvas.** The official template hides the pipeline inside one subgraph node; here it's unpacked, so every loader, switch and sampler setting is visible.
+   - **LoRA slots.** Four green *LoRA slot* nodes (`H3_LORA_SLOTS`) sit between the model loader and everything that uses the model, so they apply with turbo on and off. All start at **strength 0, which means off**, and the dropdowns list every LoRA you downloaded. Pick per run.
 5. **Starts ComfyUI** on port 8188. Models download *before* ComfyUI starts because ComfyUI only scans its model folders at startup.
 
 The official template is also installed, unchanged, as *"MiniMax H3 - official I2V template"*.
@@ -131,7 +132,7 @@ Use one variable per LoRA, as many as you like. Gaps are fine (`LORA1`, `LORA3`,
 | Variable | Meaning |
 |---|---|
 | `LORA<n>` | Link to the file (forms below) |
-| `LORA<n>_STRENGTH` | Strength in the workflow, default `1.0`. You can also change it later in the node. |
+| `LORA<n>_STRENGTH` | Optional. When set, this LoRA is pre-loaded into a slot at that strength. Without it, every slot starts off. |
 | `LORA<n>_NAME` | File name to save it as. The default is taken from the link. |
 
 These link forms are understood:
@@ -155,11 +156,12 @@ If a LoRA doesn't show up, the boot log names the reason: **access denied** (the
 
 1. Open **MiniMax H3 - first frame to video** from the workflow sidebar.
 2. **Load Image**: your first frame.
-3. In the **Image to Video (MiniMax H3)** node, set:
-   - **prompt**: describe motion, camera and sound. H3 generates audio in the same pass, so an `Audio:` line in the prompt is used.
-   - **duration**: seconds, at 24 fps. It snaps to the model's 17k+5 frame grid.
-   - **turbo_mode**: on = the turbo LoRA at **8 steps** instead of 20. It's much faster, at a small quality cost.
-4. Optional: connect a **last_frame** image to make the video end on a given frame.
+3. Set these on the canvas:
+   - **MiniMax H3 Image To Video → prompt**: describe motion, camera and sound. H3 generates audio in the same pass, so an `Audio:` line in the prompt is used.
+   - **Float (duration)**: seconds, at 24 fps. It snaps to the model's 17k+5 frame grid.
+   - **Boolean (Enable Lightning LoRA)**: true = the turbo LoRA at **8 steps** instead of 20. It's much faster, at a small quality cost.
+   - **LoRA slots** (green, under the model loader): pick a LoRA and raise its strength (0.6–1.0 is a good start). Leave unused slots at 0. For more than four, copy a slot and wire it into the chain.
+4. Optional: wire a second **Load Image** into **last_frame** to make the video end on a given frame.
 5. **Run.** The MP4, sound included, lands in `/workspace/ComfyUI/output/video/`.
 
 For a larger video, raise `H3_MEGAPIXELS` (for example `0.6`, or `0.98` for ~1344×768 at 16:9) and restart, or edit the **ImageScaleToTotalPixels** node. Larger sizes and longer durations need more VRAM and time. Find the limit on your card with short clips first.
@@ -181,6 +183,7 @@ Full list with comments: [`.env.example`](.env.example).
 | `H3_VAE` | `int8_convrot` | Video VAE variant |
 | `H3_TURBO` | `8step` | `8step`, `4step` or `none` |
 | `H3_MEGAPIXELS` | `0.4` | Output size; the aspect ratio follows the first frame |
+| `H3_LORA_SLOTS` | `4` | LoRA slot nodes in the workflow, all off by default |
 | `COMFY_EXTRA_ARGS` | — | Extra ComfyUI flags, e.g. `--reserve-vram 2` |
 | `INSTALL_MANAGER` | `1` | Install ComfyUI-Manager |
 | `H3_GLOBAL_DIR` | `auto` | Models + finished videos on a global volume at `/workspace-global`; a path, or `off` |
