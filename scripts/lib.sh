@@ -59,6 +59,46 @@ export COMFY_SRC COMFY_DATA VENV_DIR COMFYUI_REPO COMFYUI_REF MIN_COMFYUI_VERSIO
 export TORCH_INDEX_URL H3_DIT H3_TEXT_ENCODER H3_VAE H3_TURBO H3_MEGAPIXELS
 export INSTALL_MANAGER COMFY_PORT COMFY_EXTRA_ARGS
 
+# ----------------------------------------------------------- global volume ---
+# A RunPod GLOBAL volume is object storage: no file locks, no atomic rename, no
+# chmod, eventual consistency. It is good for files written once and read many
+# times, and nothing else. When one is mounted (at /workspace-global by default)
+# only these live on it:
+#   $H3_GLOBAL_DIR/models   MiniMax files + your LoRAs (downloaded on local disk
+#                           first, then copied over once — no renames, no locks)
+#   $H3_GLOBAL_DIR/output   finished videos, copied from the local output folder
+#                           by sync_outputs.py once each file stops changing
+# Everything that needs a real file system — custom nodes (git), caches, the
+# workflow sidebar, inputs, download staging — stays in COMFY_DATA on /workspace.
+#
+# H3_GLOBAL_DIR=auto (default)  use /workspace-global/minimax-h3 if mounted
+# H3_GLOBAL_DIR=/some/path      use that folder
+# H3_GLOBAL_DIR=off             never; models + outputs stay in COMFY_DATA
+GLOBAL_MOUNT="${GLOBAL_MOUNT:-/workspace-global}"
+H3_GLOBAL_DIR="${H3_GLOBAL_DIR:-auto}"
+if [[ "$H3_GLOBAL_DIR" == "auto" ]]; then
+  if grep -qs " ${GLOBAL_MOUNT} " /proc/mounts; then
+    H3_GLOBAL_DIR="$GLOBAL_MOUNT/minimax-h3"
+  else
+    H3_GLOBAL_DIR=""
+  fi
+elif [[ "$H3_GLOBAL_DIR" == "off" ]]; then
+  H3_GLOBAL_DIR=""
+fi
+
+if [[ -n "$H3_GLOBAL_DIR" ]]; then
+  H3_MODELS_DIR="$H3_GLOBAL_DIR/models"
+  H3_OUTPUT_SYNC_DIR="$H3_GLOBAL_DIR/output"
+  # Downloads land on local disk and are copied over: needs room for the
+  # largest single file (21 GB with the defaults).
+  H3_STAGING_DIR="$COMFY_DATA/.h3-staging"
+else
+  H3_MODELS_DIR="$COMFY_DATA/models"
+  H3_OUTPUT_SYNC_DIR=""
+  H3_STAGING_DIR=""   # stage next to the final file; rename is atomic there
+fi
+export H3_GLOBAL_DIR H3_MODELS_DIR H3_OUTPUT_SYNC_DIR H3_STAGING_DIR
+
 # Keep every cache on the network volume. RunPod's container disk is small; a
 # torch wheel plus pip's cache will fill it and the install dies halfway.
 export HF_HOME="${HF_HOME:-$COMFY_DATA/.cache/huggingface}"

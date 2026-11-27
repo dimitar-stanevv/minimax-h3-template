@@ -53,6 +53,19 @@ else
   fi
 fi
 
+# --- global volume ----------------------------------------------------------
+# Models are read straight from the global volume. Videos are written locally
+# and copied over by sync_outputs.py once finished (see lib.sh for why).
+if [[ -n "$H3_GLOBAL_DIR" ]]; then
+  mkdir -p "$H3_MODELS_DIR" "$H3_OUTPUT_SYNC_DIR" "$COMFY_DATA/output"
+  EXTRA_ARGS+=(--models-directory "$H3_MODELS_DIR")
+  dim "global volume: models from $H3_MODELS_DIR, videos copied to $H3_OUTPUT_SYNC_DIR"
+  "$PY" "$REPO_DIR/scripts/sync_outputs.py" "$COMFY_DATA/output" "$H3_OUTPUT_SYNC_DIR" &
+fi
+if have findmnt; then
+  dim "/workspace is $(findmnt -no FSTYPE,SOURCE --target /workspace 2>/dev/null | head -1)"
+fi
+
 printf '\n'
 ok "starting ComfyUI on port $COMFY_PORT"
 if [[ -n "${RUNPOD_POD_ID:-}" ]]; then

@@ -214,6 +214,30 @@ def remote_size(src: Source) -> int | None:
         return None
 
 
+def staging_root() -> Path | None:
+    """Local folder to download into before copying onto a global volume.
+    None = stage next to the final file (a network volume, where rename is atomic)."""
+    value = os.environ.get("H3_STAGING_DIR", "").strip()
+    return Path(value) if value else None
+
+
+def place(got: Path, final: Path, copy_over: bool) -> None:
+    """Move a finished download into place.
+
+    copy_over=True is the global-volume path: object storage has no atomic
+    rename and refuses chmod — and shutil.move across file systems uses copy2,
+    which copies permission bits and fails there. So: plain byte copy straight
+    to the final name, then delete the local copy. A copy cut short leaves a
+    file of the wrong size, which the next boot's size check replaces.
+    """
+    if copy_over:
+        with open(got, "rb") as fsrc, open(final, "wb") as fdst:
+            shutil.copyfileobj(fsrc, fdst, length=64 * 1024 * 1024)
+        got.unlink()
+    else:
+        os.replace(got, final)
+
+
 def fetch(src: Source, final: Path) -> None:
     """Download src to final. Skips when present at the right size."""
     final.parent.mkdir(parents=True, exist_ok=True)
@@ -227,17 +251,21 @@ def fetch(src: Source, final: Path) -> None:
         warn(f"{final.name} is {human(actual)}, source says {human(expected)} — downloading again")
         final.unlink()
 
+    root = staging_root()
+    stage = (root / final.parent.name) if root else (final.parent / ".h3-staging")
+    stage.mkdir(parents=True, exist_ok=True)
+
     if expected:
-        free = shutil.disk_usage(final.parent).free
+        # A global volume grows by itself; the local staging disk is what can run out.
+        free = shutil.disk_usage(stage).free
         if free < expected * 1.1:
-            die(
-                f"only {human(free)} free, need ~{human(expected * 1.1)} for {final.name}. "
-                "Grow the RunPod network volume."
-            )
+            where = ("the pod's local /workspace disk (template: Volume disk)" if root
+                     else "the RunPod network volume")
+            die(f"only {human(free)} free, need ~{human(expected * 1.1)} for {final.name}. Grow {where}.")
 
     log(f"downloading {final.name} ({human(expected)}) from {src.display}")
-    stage = final.parent / ".h3-staging"
-    stage.mkdir(exist_ok=True)
+    if root:
+        dim(f"staging on local disk, then copying to {final.parent}")
     try:
         if src.kind == "repo":
             from huggingface_hub import hf_hub_download
@@ -258,7 +286,7 @@ def fetch(src: Source, final: Path) -> None:
         else:
             got = stage / (final.name + ".part")
             http_download(src.url, got)
-        shutil.move(str(got), final)
+        place(got, final, copy_over=root is not None)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
@@ -331,7 +359,9 @@ def main(argv: list[str]) -> int:
         list_options()
         return 0
     data = Path(argv[0])
-    models = data / "models"
+    # On a global volume (see lib.sh) the models live there, not under data.
+    models = Path(os.environ.get("H3_MODELS_DIR") or data / "models")
+    dim(f"models → {models}")
 
     if not token():
         dim("no HF_TOKEN set — fine for the public MiniMax files, required for a private bucket")

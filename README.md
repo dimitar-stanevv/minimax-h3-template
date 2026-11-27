@@ -1,6 +1,6 @@
 # minimax-h3-template
 
-RunPod + ComfyUI template for **[MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)** first frame → video, with sound. It's built for an **RTX 5090** and a **network volume**, and it loads your own LoRAs from environment variables (`LORA1`, `LORA2`, …), private Hugging Face buckets included.
+RunPod + ComfyUI template for **[MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)** first frame → video, with sound. It's built for an **RTX 5090** and a **network volume** or a **global volume**, and it loads your own LoRAs from environment variables (`LORA1`, `LORA2`, …), private Hugging Face buckets included.
 
 Start a pod and open ComfyUI. In the workflow sidebar, the **"MiniMax H3 - first frame to video"** workflow is already pointed at the downloaded models, and your LoRAs are already wired in.
 
@@ -90,6 +90,36 @@ To change LoRAs, edit the variables on the pod (**Edit Pod**) or on the template
 
 ---
 
+## Global volume instead of a network volume
+
+A RunPod [global volume](https://docs.runpod.io/storage/globalvolume.md) isn't tied to a datacenter, so you can grab an RTX 5090 wherever one is free and still find your models there. Under the hood it's object storage, not a real file system: no file locks, no atomic renames, no permission changes, and changes may take a moment to show up on other pods. The template handles this. When a global volume is mounted at **`/workspace-global`**, only files that are written once go there:
+
+| On the global volume (`/workspace-global/minimax-h3/`) | On the pod's own `/workspace` disk |
+|---|---|
+| `models/`: MiniMax files + your LoRAs | ComfyUI-Manager (a git clone), pip/HF caches |
+| `output/`: finished videos | the workflow sidebar, input images |
+| | download staging, ComfyUI's own output folder |
+
+- **Downloads** land on the local disk first and are copied onto the global volume in one pass, with no renames and no locks. A copy that's cut short has the wrong size, and the next boot replaces it.
+- **Videos** are written locally, because the MP4 writer jumps back to patch the file header, which object storage handles badly. A background loop copies each video to `output/` on the global volume once it has stopped changing (about 15–35 s after it finishes). Nothing is ever deleted there.
+
+### Steps
+
+1. **Storage → + New volume → Storage type: Global volume.** Give it a name. There's no size or datacenter to choose.
+2. In your template, set **Volume disk** to **50 GB** and keep **Volume mount path** at `/workspace`. That's the pod's own local disk, and it has to hold the largest file (21 GB) while it's being copied over.
+3. **Pods → Deploy** → an **RTX 5090** in any datacenter → your template → **Storage → + Add volume** → pick the global volume → set its mount path to **`/workspace-global`**.
+4. Same environment variables as before. The pod log should say `global    /workspace-global/minimax-h3`. The first pod downloads the ~42 GB; later pods in any datacenter find the files already there.
+
+> **Mount it at `/workspace-global`, not `/workspace`.** If the global volume sits at `/workspace`, the git clone, the caches and the staging folder all end up on object storage, which is exactly what RunPod advises against. The log line `/workspace is <type>` shows what's mounted there.
+
+Things to know:
+- **Load speed.** Models are read from the global volume each time a pod starts. RunPod publishes no speed figures, so time your first generation before relying on it.
+- **Older videos.** Videos made on other pods are on the global volume, but ComfyUI's output list on a new pod starts empty. Find them in `/workspace-global/minimax-h3/output/` over SSH, or in Jupyter if your pod has it.
+- **Cost.** Storage is billed per GB stored, plus requests: reads are $0.0005 and writes $0.005 per 1,000. If your RunPod balance reaches $0, the global volume is deleted after 15 days.
+- **Different path.** To use another location, set `H3_GLOBAL_DIR=/some/path`. `H3_GLOBAL_DIR=off` ignores a mounted global volume.
+
+---
+
 ## LoRAs
 
 Use one variable per LoRA, as many as you like. Gaps are fine (`LORA1`, `LORA3`, `LORA10`), and they're applied in number order.
@@ -149,6 +179,7 @@ Full list with comments: [`.env.example`](.env.example).
 | `H3_MEGAPIXELS` | `0.4` | Output size; the aspect ratio follows the first frame |
 | `COMFY_EXTRA_ARGS` | — | Extra ComfyUI flags, e.g. `--reserve-vram 2` |
 | `INSTALL_MANAGER` | `1` | Install ComfyUI-Manager |
+| `H3_GLOBAL_DIR` | `auto` | Models + finished videos on a global volume at `/workspace-global`; a path, or `off` |
 | `SKIP_PROVISION` | `0` | `1` = skip every check and download, start ComfyUI immediately |
 | `FORCE_WORKFLOWS` | `0` | `1` = also re-copy the official reference template |
 | `COMFY_DATA` | `/workspace/ComfyUI` | Models, outputs, workflows. Must be on the volume. |
@@ -181,6 +212,7 @@ scripts/
   install_comfyui.sh          ComfyUI + venv + torch + huggingface_hub
   download_models.py          MiniMax files + LORA<n> downloads, size-checked
   install_workflows.py        builds the first-frame workflow from the official one
+  sync_outputs.py             copies finished videos to a global volume
   selftest.py                 offline checks (make check)
 workflows/
   video_minimax_h3_i2v.upstream.json   ComfyUI's official template, pinned copy

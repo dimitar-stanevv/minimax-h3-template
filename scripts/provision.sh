@@ -12,6 +12,11 @@ dim "data      $COMFY_DATA"
 dim "model     dit=$H3_DIT  text=$H3_TEXT_ENCODER  vae=$H3_VAE  turbo=$H3_TURBO"
 LORA_VARS="$(env | grep -cE '^LORA[0-9]+=.+' || true)"
 dim "loras     ${LORA_VARS} set"
+if [[ -n "$H3_GLOBAL_DIR" ]]; then
+  dim "global    $H3_GLOBAL_DIR (models + finished videos)"
+else
+  dim "global    none mounted at $GLOBAL_MOUNT — everything on $COMFY_DATA"
+fi
 
 check_gpu
 
@@ -23,10 +28,10 @@ fi
 
 step "Data directories — $COMFY_DATA"
 mkdir -p \
-  "$COMFY_DATA/models/diffusion_models" \
-  "$COMFY_DATA/models/text_encoders" \
-  "$COMFY_DATA/models/vae" \
-  "$COMFY_DATA/models/loras" \
+  "$H3_MODELS_DIR/diffusion_models" \
+  "$H3_MODELS_DIR/text_encoders" \
+  "$H3_MODELS_DIR/vae" \
+  "$H3_MODELS_DIR/loras" \
   "$COMFY_DATA/custom_nodes" \
   "$COMFY_DATA/input" \
   "$COMFY_DATA/output" \

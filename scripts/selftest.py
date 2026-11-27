@@ -90,6 +90,39 @@ with tempfile.TemporaryDirectory() as tmp:
     out = Path(tmp) / "user/default/workflows"
     check((out / iw.GENERATED).exists() and (out / iw.REFERENCE).exists(), "files written to the sidebar folder")
 
+print("global volume")
+import time  # noqa: E402
+
+import sync_outputs as so  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    t = Path(tmp)
+    staged, final = t / "stage" / "a.safetensors", t / "global" / "a.safetensors"
+    staged.parent.mkdir(); final.parent.mkdir()
+    staged.write_bytes(b"x" * 1000)
+    staged.chmod(0o600)
+    dm.place(staged, final, copy_over=True)
+    check(final.stat().st_size == 1000 and not staged.exists(), "copy-over places the file and frees local disk")
+    check((final.stat().st_mode & 0o777) != 0o600, "copy-over does not carry permission bits (no chmod)")
+
+    os.environ["H3_STAGING_DIR"] = str(t / "local-staging")
+    check(dm.staging_root() == t / "local-staging", "H3_STAGING_DIR picked up")
+    del os.environ["H3_STAGING_DIR"]
+    check(dm.staging_root() is None, "no staging dir = stage beside the file")
+
+    out, glob_out = t / "output" / "video", t / "g-output"
+    out.mkdir(parents=True)
+    done, fresh = out / "done.mp4", out / "fresh.mp4"
+    done.write_bytes(b"v" * 500)
+    fresh.write_bytes(b"w" * 10)
+    old = time.time() - 60
+    os.utime(done, (old, old))
+    copied = so.sync_once(t / "output", glob_out)
+    check([p.name for p in copied] == ["done.mp4"], "only settled files are copied")
+    check(so.sync_once(t / "output", glob_out) == [], "second pass copies nothing")
+    (glob_out / "video" / "done.mp4").write_bytes(b"v" * 7)  # a copy cut short
+    check([p.name for p in so.sync_once(t / "output", glob_out)] == ["done.mp4"], "short copy is redone")
+
 print()
 if failures:
     print(f"{failures} check(s) failed")
