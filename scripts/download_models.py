@@ -185,9 +185,16 @@ def remote_size(src: Source) -> int | None:
             url = hf_hub_url(src.repo_id, src.path, repo_type=src.repo_type, revision=src.revision)
             return get_hf_file_metadata(url, token=token()).size
         if src.kind == "bucket":
-            from huggingface_hub import get_bucket_file_metadata
+            # Not get_bucket_file_metadata(): in huggingface_hub 1.8 its .size is
+            # the Content-Length of a HEAD reply (1168 bytes for a 155 MB LoRA,
+            # measured 2026-11-27), which made every download fail its size check.
+            # The bucket listing carries the real file size.
+            from huggingface_hub import get_bucket_paths_info
 
-            return get_bucket_file_metadata(src.repo_id, src.path, token=token()).size
+            for info in get_bucket_paths_info(src.repo_id, [src.path], token=token()):
+                if info.path == src.path:
+                    return info.size
+            die(f"{src.display}: not found in bucket {src.repo_id}. Check the path.")
         req = urllib.request.Request(src.url, method="HEAD")
         with urllib.request.urlopen(req, timeout=30) as r:
             n = r.headers.get("Content-Length")
