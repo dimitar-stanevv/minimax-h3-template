@@ -44,7 +44,7 @@ Sources: [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) and
 
 ### 1. Push this repo to GitHub, let Actions build the image
 
-On every push to `main`, `.github/workflows/build.yml` builds the image and publishes `ghcr.io/<your-user>/minimax-h3-template:latest`. The torch install is the slow part of the first build; later builds reuse the cached layers. Then:
+On every push to `main`, `.github/workflows/build.yml` builds the image and publishes `ghcr.io/dimitar-stanevv/minimax-h3-template:latest`. The torch install is the slow part of the first build; later builds reuse the cached layers. Then:
 
 - GitHub → your profile → **Packages** → `minimax-h3-template` → **Package settings** → **Change visibility → Public**. If you'd rather keep it private, add a GHCR username and token as RunPod **Container Registry Credentials** and select them in the template.
 
@@ -68,7 +68,7 @@ RunPod → **My Templates → New Template**:
 | Field | Value |
 |---|---|
 | Template type | Pod |
-| Container image | `ghcr.io/<your-user>/minimax-h3-template:latest` |
+| Container image | `ghcr.io/dimitar-stanevv/minimax-h3-template:latest` |
 | Container disk | 30 GB |
 | Volume mount path | `/workspace` |
 | Expose HTTP ports | `8188` |
@@ -158,7 +158,7 @@ Full list with comments: [`.env.example`](.env.example).
 On any running RunPod pod with a CUDA image and the network volume:
 
 ```bash
-git clone https://github.com/<your-user>/minimax-h3-template.git /workspace/minimax-h3-template
+git clone https://github.com/dimitar-stanevv/minimax-h3-template.git /workspace/minimax-h3-template
 ```
 
 ```bash
