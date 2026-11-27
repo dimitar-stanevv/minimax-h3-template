@@ -44,6 +44,7 @@ COPY . .
 
 EXPOSE 8188 22
 
-# tini reaps the ComfyUI child cleanly when RunPod stops the pod.
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# tini reaps the ComfyUI child cleanly when RunPod stops the pod. -s: RunPod does
+# not always run the entrypoint as PID 1, and tini then warns unless it is a subreaper.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["bash", "/opt/minimax-h3-template/scripts/start.sh"]

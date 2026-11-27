@@ -155,8 +155,19 @@ check_gpu() {
   local name mem
   name="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
   mem="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)"
+  if [[ ! "$mem" =~ ^[0-9]+$ ]]; then
+    # A MIG slice (e.g. "RTX PRO 6000 MIG 48GB") answers "[Insufficient
+    # Permissions]" here: the container may not query the parent card. Ask torch,
+    # which sees the slice's own memory.
+    mem="$(vpython -c 'import torch; print(torch.cuda.mem_get_info()[1] // 2**20)' 2>/dev/null | tail -1)"
+    name="${name} (MIG slice)"
+  fi
+  if [[ ! "$mem" =~ ^[0-9]+$ ]]; then
+    dim "GPU: ${name} (VRAM not reported)"
+    return
+  fi
   dim "GPU: ${name} (${mem} MiB)"
-  if [[ "$mem" -lt 30000 ]]; then
+  if (( mem < 30000 )); then
     warn "${mem} MiB VRAM. The default files are a 21 GB video model plus a 15.7 GB"
     warn "text encoder; ComfyUI swaps them, but under 32 GB expect heavy offloading."
   fi
