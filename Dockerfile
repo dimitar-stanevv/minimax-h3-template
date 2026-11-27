@@ -32,9 +32,14 @@ COPY scripts/ ./scripts/
 
 ARG COMFYUI_REF=v0.46.3
 # Pinned: there is no GPU at build time, so the driver-based pick cannot run.
-# cu128 runs on every CUDA 12.8+ driver, RTX 5090 (Blackwell) included;
-# start.sh reinstalls a matching wheel if a host turns out to be older.
-ARG TORCH_INDEX_URL="https://download.pytorch.org/whl/cu128"
+# cu130, not cu128: ComfyUI 0.46 only enables comfy-kitchen's CUDA kernels (the
+# fast int8 / nvfp4 matmuls these MiniMax files use) on a CUDA 13 torch, and
+# warns "Performance will be terrible" otherwise — seen on a real pod
+# 2026-11-27. Needs a host driver >= 580 (nvidia-smi "CUDA Version: 13.0"); on
+# an older host start.sh notices torch cannot see the GPU and reinstalls cu128
+# (a few minutes, every boot — filter for CUDA 13 when deploying instead).
+# The base image stays 12.8: a 13.x base would refuse to start on those hosts.
+ARG TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130"
 # The build has no /workspace volume: keep pip's cache inside the layer's tmp.
 RUN COMFY_DATA=/tmp/build COMFYUI_REF="${COMFYUI_REF}" TORCH_INDEX_URL="${TORCH_INDEX_URL}" \
     bash ./scripts/install_comfyui.sh \

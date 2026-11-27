@@ -84,7 +84,11 @@ LORA2_STRENGTH=0.8
 
 ### 5. Deploy
 
-**Pods → Deploy** → pick the network volume → **RTX 5090** → your template. In the pod's logs, the first boot shows the ~42 GB download, and every later pod skips it. When the log says `starting ComfyUI`, click **Connect → HTTP 8188** (that's `https://<POD_ID>-8188.proxy.runpod.net`).
+**Pods → Deploy** → pick the network volume → **RTX 5090** → your template.
+
+> **Filter for CUDA 13.0 or newer.** In the deploy page's filters, set **CUDA version** to 13.0+. The image ships a CUDA 13 build of PyTorch, because ComfyUI only turns on its fast int8 / FP4 kernels with one, and otherwise warns that "performance will be terrible". On an older host the pod still starts: it reinstalls a CUDA 12.8 build (a few extra minutes on every boot) and runs much slower.
+
+In the pod's logs, the first boot shows the ~42 GB download, and every later pod skips it. When the log says `starting ComfyUI`, click **Connect → HTTP 8188** (that's `https://<POD_ID>-8188.proxy.runpod.net`).
 
 To change LoRAs, edit the variables on the pod (**Edit Pod**) or on the template, then restart. Files that are already downloaded are kept.
 

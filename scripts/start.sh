@@ -53,6 +53,16 @@ else
   fi
 fi
 
+# ComfyUI only turns on comfy-kitchen's fast CUDA kernels with a CUDA 13 torch.
+# Say so plainly, with the one fix that works: a host whose driver is new enough.
+TORCH_CUDA_MAJOR="$("$PY" -c 'import torch; print((torch.version.cuda or "0").split(".")[0])' 2>/dev/null || echo 0)"
+if (( TORCH_CUDA_MAJOR < 13 )); then
+  DRIVER_CUDA="$(driver_cuda_version)"
+  warn "torch is a CUDA ${TORCH_CUDA_MAJOR}.x build (host driver supports CUDA ${DRIVER_CUDA:-unknown}):"
+  warn "ComfyUI's fast int8 / FP4 kernels stay OFF and generation is much slower."
+  warn "Deploy on a host with CUDA 13.0+ (RunPod deploy page → filter: CUDA version)."
+fi
+
 # --- global volume ----------------------------------------------------------
 # Models are read straight from the global volume. Videos are written locally
 # and copied over by sync_outputs.py once finished (see lib.sh for why).
