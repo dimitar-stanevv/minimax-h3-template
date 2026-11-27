@@ -43,7 +43,7 @@ else
   FIX_INDEX="${TORCH_INDEX_URL:-$(torch_index_for_driver "$DRIVER_CUDA")}"
   if [[ "${AUTO_FIX_TORCH:-1}" == "1" && -w "$VENV_DIR" ]]; then
     warn "driver supports CUDA ${DRIVER_CUDA:-unknown} — reinstalling torch from $FIX_INDEX"
-    "$PY" -m pip install --quiet --force-reinstall torch torchvision torchaudio --index-url "$FIX_INDEX" \
+    "$PY" -m pip install --quiet --force-reinstall torch torchvision --index-url "$FIX_INDEX" \
       || die "torch reinstall failed"
     "$PY" -c 'import torch; assert torch.cuda.is_available()' \
       || die "torch still cannot see the GPU after reinstall"

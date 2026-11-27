@@ -48,7 +48,10 @@ if ! vpython -c "import torch" 2>/dev/null; then
     INDEX="$(torch_index_for_driver "$(driver_cuda_version)")"
   fi
   log "installing torch from $INDEX (the slow part, ~5 min)"
-  vpip install torch torchvision torchaudio --index-url "$INDEX"
+  # No torchaudio: ComfyUI 0.46 never imports it (audio is decoded by its own
+  # VAE nodes), and its newest CUDA 13 build (2.11) no longer matches torch —
+  # the cu130 index pairs torch 2.14 with torchaudio 2.11.
+  vpip install torch torchvision --index-url "$INDEX"
 else
   dim "torch $(vpython -c 'import torch;print(torch.__version__)') already present"
 fi
